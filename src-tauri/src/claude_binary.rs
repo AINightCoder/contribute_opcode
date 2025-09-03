@@ -164,8 +164,17 @@ fn discover_system_installations() -> Vec<ClaudeInstallation> {
     installations
 }
 
-/// Try using the 'which' command to find Claude
+/// Try using the 'which'/'where' command to find Claude
 fn try_which_command() -> Option<ClaudeInstallation> {
+    if cfg!(target_os = "windows") {
+        try_where_command_windows()
+    } else {
+        try_which_command_unix()
+    }
+}
+
+/// Try using the 'which' command to find Claude on Unix systems
+fn try_which_command_unix() -> Option<ClaudeInstallation> {
     debug!("Trying 'which claude' to find binary...");
 
     match Command::new("which").arg("claude").output() {
@@ -208,38 +217,123 @@ fn try_which_command() -> Option<ClaudeInstallation> {
     }
 }
 
+/// Try using the 'where' command to find Claude on Windows
+fn try_where_command_windows() -> Option<ClaudeInstallation> {
+    debug!("Trying 'where claude' to find binary on Windows...");
+
+    // Try different Claude executable names on Windows
+    let claude_names = ["claude.exe", "claude.cmd", "claude.bat", "claude"];
+    
+    for claude_name in &claude_names {
+        // Use where.exe explicitly to avoid PowerShell's Where-Object alias
+        // Try multiple approaches to ensure compatibility across all Windows environments
+        let result = Command::new("where.exe").arg(claude_name).output()
+            .or_else(|_| Command::new("where").arg(claude_name).output())
+            .or_else(|_| {
+                // Fallback: use cmd.exe /c where as last resort
+                Command::new("cmd.exe").args(["/c", "where", claude_name]).output()
+            });
+            
+        match result {
+            Ok(output) if output.status.success() => {
+                let output_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                
+                if output_str.is_empty() {
+                    continue;
+                }
+                
+                // 'where' command returns multiple paths, take the first one
+                let path = output_str.lines().next()?.trim().to_string();
+                
+                debug!("'where' found claude at: {}", path);
+                
+                // Verify the path exists
+                if !PathBuf::from(&path).exists() {
+                    warn!("Path from 'where' does not exist: {}", path);
+                    continue;
+                }
+                
+                // Get version
+                let version = get_claude_version(&path).ok().flatten();
+                
+                return Some(ClaudeInstallation {
+                    path,
+                    version,
+                    source: "where".to_string(),
+                    installation_type: InstallationType::System,
+                });
+            }
+            _ => continue,
+        }
+    }
+    
+    None
+}
+
+/// Get user home directory, cross-platform
+fn get_user_home() -> Option<String> {
+    if cfg!(target_os = "windows") {
+        std::env::var("USERPROFILE").ok()
+    } else {
+        std::env::var("HOME").ok()
+    }
+}
+
 /// Find Claude installations in NVM directories
 fn find_nvm_installations() -> Vec<ClaudeInstallation> {
     let mut installations = Vec::new();
 
-    if let Ok(home) = std::env::var("HOME") {
-        let nvm_dir = PathBuf::from(&home)
-            .join(".nvm")
-            .join("versions")
-            .join("node");
+    if let Some(home) = get_user_home() {
+        let nvm_dirs = if cfg!(target_os = "windows") {
+            // Windows NVM for Node.js structure
+            vec![
+                PathBuf::from(&home).join("AppData").join("Roaming").join("nvm"),
+                PathBuf::from(&home).join(".nvm").join("versions").join("node"), // Unix-style NVM on Windows
+            ]
+        } else {
+            vec![PathBuf::from(&home).join(".nvm").join("versions").join("node")]
+        };
 
-        debug!("Checking NVM directory: {:?}", nvm_dir);
+        for nvm_dir in nvm_dirs {
+            debug!("Checking NVM directory: {:?}", nvm_dir);
 
-        if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
-            for entry in entries.flatten() {
-                if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    let claude_path = entry.path().join("bin").join("claude");
+            if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+                for entry in entries.flatten() {
+                    if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        let claude_paths = if cfg!(target_os = "windows") {
+                            // Windows may have various executable formats
+                            vec![
+                                entry.path().join("claude.exe"),
+                                entry.path().join("claude.cmd"),
+                                entry.path().join("claude.bat"),
+                                entry.path().join("claude"),
+                                entry.path().join("bin").join("claude.exe"),
+                                entry.path().join("bin").join("claude.cmd"),
+                                entry.path().join("bin").join("claude"),
+                            ]
+                        } else {
+                            vec![entry.path().join("bin").join("claude")]
+                        };
 
-                    if claude_path.exists() && claude_path.is_file() {
-                        let path_str = claude_path.to_string_lossy().to_string();
-                        let node_version = entry.file_name().to_string_lossy().to_string();
+                        for claude_path in claude_paths {
+                            if claude_path.exists() && claude_path.is_file() {
+                                let path_str = claude_path.to_string_lossy().to_string();
+                                let node_version = entry.file_name().to_string_lossy().to_string();
 
-                        debug!("Found Claude in NVM node {}: {}", node_version, path_str);
+                                debug!("Found Claude in NVM node {}: {}", node_version, path_str);
 
-                        // Get Claude version
-                        let version = get_claude_version(&path_str).ok().flatten();
+                                // Get Claude version
+                                let version = get_claude_version(&path_str).ok().flatten();
 
-                        installations.push(ClaudeInstallation {
-                            path: path_str,
-                            version,
-                            source: format!("nvm ({})", node_version),
-                            installation_type: InstallationType::System,
-                        });
+                                installations.push(ClaudeInstallation {
+                                    path: path_str,
+                                    version,
+                                    source: format!("nvm ({})", node_version),
+                                    installation_type: InstallationType::System,
+                                });
+                                break; // Only add one claude per node version
+                            }
+                        }
                     }
                 }
             }
@@ -253,45 +347,76 @@ fn find_nvm_installations() -> Vec<ClaudeInstallation> {
 fn find_standard_installations() -> Vec<ClaudeInstallation> {
     let mut installations = Vec::new();
 
-    // Common installation paths for claude
-    let mut paths_to_check: Vec<(String, String)> = vec![
-        ("/usr/local/bin/claude".to_string(), "system".to_string()),
-        (
-            "/opt/homebrew/bin/claude".to_string(),
-            "homebrew".to_string(),
-        ),
-        ("/usr/bin/claude".to_string(), "system".to_string()),
-        ("/bin/claude".to_string(), "system".to_string()),
-    ];
+    // Platform-specific system paths
+    let mut paths_to_check: Vec<(String, String)> = if cfg!(target_os = "windows") {
+        // Windows system paths
+        let mut windows_paths = Vec::new();
+        
+        // Check Program Files
+        if let Ok(program_files) = std::env::var("PROGRAMFILES") {
+            windows_paths.push((format!("{}\\Claude\\claude.exe", program_files), "system".to_string()));
+            windows_paths.push((format!("{}\\Claude Code\\claude.exe", program_files), "system".to_string()));
+        }
+        
+        // Check Program Files (x86)
+        if let Ok(program_files_x86) = std::env::var("PROGRAMFILES(X86)") {
+            windows_paths.push((format!("{}\\Claude\\claude.exe", program_files_x86), "system".to_string()));
+            windows_paths.push((format!("{}\\Claude Code\\claude.exe", program_files_x86), "system".to_string()));
+        }
+        
+        // Check LocalAppData for user-installed programs
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            windows_paths.push((format!("{}\\Programs\\Claude\\claude.exe", local_app_data), "local".to_string()));
+            windows_paths.push((format!("{}\\Programs\\Claude Code\\claude.exe", local_app_data), "local".to_string()));
+        }
+        
+        windows_paths
+    } else {
+        // Unix/Linux/macOS paths
+        vec![
+            ("/usr/local/bin/claude".to_string(), "system".to_string()),
+            ("/opt/homebrew/bin/claude".to_string(), "homebrew".to_string()),
+            ("/usr/bin/claude".to_string(), "system".to_string()),
+            ("/bin/claude".to_string(), "system".to_string()),
+        ]
+    };
 
     // Also check user-specific paths
-    if let Ok(home) = std::env::var("HOME") {
-        paths_to_check.extend(vec![
-            (
-                format!("{}/.claude/local/claude", home),
-                "claude-local".to_string(),
-            ),
-            (
-                format!("{}/.local/bin/claude", home),
-                "local-bin".to_string(),
-            ),
-            (
-                format!("{}/.npm-global/bin/claude", home),
-                "npm-global".to_string(),
-            ),
-            (format!("{}/.yarn/bin/claude", home), "yarn".to_string()),
-            (format!("{}/.bun/bin/claude", home), "bun".to_string()),
-            (format!("{}/bin/claude", home), "home-bin".to_string()),
-            // Check common node_modules locations
-            (
-                format!("{}/node_modules/.bin/claude", home),
-                "node-modules".to_string(),
-            ),
-            (
-                format!("{}/.config/yarn/global/node_modules/.bin/claude", home),
-                "yarn-global".to_string(),
-            ),
-        ]);
+    if let Some(home) = get_user_home() {
+        let user_paths = if cfg!(target_os = "windows") {
+            // Windows user paths
+            vec![
+                // NPM global
+                (format!("{}\\AppData\\Roaming\\npm\\claude.exe", home), "npm-global".to_string()),
+                (format!("{}\\AppData\\Roaming\\npm\\claude.cmd", home), "npm-global".to_string()),
+                (format!("{}\\AppData\\Roaming\\npm\\claude.bat", home), "npm-global".to_string()),
+                // Yarn global
+                (format!("{}\\AppData\\Local\\Yarn\\bin\\claude.exe", home), "yarn-global".to_string()),
+                (format!("{}\\AppData\\Local\\Yarn\\bin\\claude.cmd", home), "yarn-global".to_string()),
+                // Local bin
+                (format!("{}\\bin\\claude.exe", home), "home-bin".to_string()),
+                (format!("{}\\bin\\claude.cmd", home), "home-bin".to_string()),
+                // Node modules
+                (format!("{}\\node_modules\\.bin\\claude.exe", home), "node-modules".to_string()),
+                (format!("{}\\node_modules\\.bin\\claude.cmd", home), "node-modules".to_string()),
+                // Claude local
+                (format!("{}\\.claude\\local\\claude.exe", home), "claude-local".to_string()),
+                (format!("{}\\.claude\\local\\claude.cmd", home), "claude-local".to_string()),
+            ]
+        } else {
+            // Unix/Linux/macOS user paths
+            vec![
+                (format!("{}/.claude/local/claude", home), "claude-local".to_string()),
+                (format!("{}/.local/bin/claude", home), "local-bin".to_string()),
+                (format!("{}/.npm-global/bin/claude", home), "npm-global".to_string()),
+                (format!("{}/.yarn/bin/claude", home), "yarn".to_string()),
+                (format!("{}/.bun/bin/claude", home), "bun".to_string()),
+                (format!("{}/bin/claude", home), "home-bin".to_string()),
+                (format!("{}/node_modules/.bin/claude", home), "node-modules".to_string()),
+                (format!("{}/.config/yarn/global/node_modules/.bin/claude", home), "yarn-global".to_string()),
+            ]
+        };
+        paths_to_check.extend(user_paths);
     }
 
     // Check each path
@@ -457,24 +582,49 @@ pub fn create_command_with_env(program: &str) -> Command {
     // Inherit essential environment variables from parent process
     for (key, value) in std::env::vars() {
         // Pass through PATH and other essential environment variables
-        if key == "PATH"
-            || key == "HOME"
-            || key == "USER"
-            || key == "SHELL"
-            || key == "LANG"
-            || key == "LC_ALL"
-            || key.starts_with("LC_")
-            || key == "NODE_PATH"
-            || key == "NVM_DIR"
-            || key == "NVM_BIN"
-            || key == "HOMEBREW_PREFIX"
-            || key == "HOMEBREW_CELLAR"
-            // Add proxy environment variables (only uppercase)
-            || key == "HTTP_PROXY"
-            || key == "HTTPS_PROXY"
-            || key == "NO_PROXY"
-            || key == "ALL_PROXY"
-        {
+        let should_inherit = if cfg!(target_os = "windows") {
+            // Windows-specific environment variables
+            key == "PATH"
+                || key == "USERPROFILE"
+                || key == "USERNAME"
+                || key == "COMPUTERNAME"
+                || key == "TEMP"
+                || key == "TMP"
+                || key == "APPDATA"
+                || key == "LOCALAPPDATA"
+                || key == "PROGRAMFILES"
+                || key == "PROGRAMFILES(X86)"
+                || key == "SYSTEMROOT"
+                || key == "NODE_PATH"
+                || key == "NVM_HOME"
+                || key == "NVM_SYMLINK"
+                // Proxy variables
+                || key == "HTTP_PROXY"
+                || key == "HTTPS_PROXY"
+                || key == "NO_PROXY"
+                || key == "ALL_PROXY"
+        } else {
+            // Unix/Linux/macOS environment variables
+            key == "PATH"
+                || key == "HOME"
+                || key == "USER"
+                || key == "SHELL"
+                || key == "LANG"
+                || key == "LC_ALL"
+                || key.starts_with("LC_")
+                || key == "NODE_PATH"
+                || key == "NVM_DIR"
+                || key == "NVM_BIN"
+                || key == "HOMEBREW_PREFIX"
+                || key == "HOMEBREW_CELLAR"
+                // Proxy variables
+                || key == "HTTP_PROXY"
+                || key == "HTTPS_PROXY"
+                || key == "NO_PROXY"
+                || key == "ALL_PROXY"
+        };
+
+        if should_inherit {
             debug!("Inheriting env var: {}={}", key, value);
             cmd.env(&key, &value);
         }
@@ -489,28 +639,37 @@ pub fn create_command_with_env(program: &str) -> Command {
         info!("  HTTPS_PROXY={}", https_proxy);
     }
 
+    // Get the correct PATH separator for the platform
+    let path_separator = if cfg!(target_os = "windows") { ";" } else { ":" };
+
     // Add NVM support if the program is in an NVM directory
-    if program.contains("/.nvm/versions/node/") {
+    let nvm_pattern = if cfg!(target_os = "windows") {
+        program.contains("\\AppData\\Roaming\\nvm\\") || program.contains("\\.nvm\\versions\\node\\")
+    } else {
+        program.contains("/.nvm/versions/node/")
+    };
+    
+    if nvm_pattern {
         if let Some(node_bin_dir) = std::path::Path::new(program).parent() {
             // Ensure the Node.js bin directory is in PATH
             let current_path = std::env::var("PATH").unwrap_or_default();
             let node_bin_str = node_bin_dir.to_string_lossy();
             if !current_path.contains(&node_bin_str.as_ref()) {
-                let new_path = format!("{}:{}", node_bin_str, current_path);
+                let new_path = format!("{}{}{}", node_bin_str, path_separator, current_path);
                 debug!("Adding NVM bin directory to PATH: {}", node_bin_str);
                 cmd.env("PATH", new_path);
             }
         }
     }
     
-    // Add Homebrew support if the program is in a Homebrew directory
-    if program.contains("/homebrew/") || program.contains("/opt/homebrew/") {
+    // Add Homebrew support if the program is in a Homebrew directory (Unix only)
+    if !cfg!(target_os = "windows") && (program.contains("/homebrew/") || program.contains("/opt/homebrew/")) {
         if let Some(program_dir) = std::path::Path::new(program).parent() {
             // Ensure the Homebrew bin directory is in PATH
             let current_path = std::env::var("PATH").unwrap_or_default();
             let homebrew_bin_str = program_dir.to_string_lossy();
             if !current_path.contains(&homebrew_bin_str.as_ref()) {
-                let new_path = format!("{}:{}", homebrew_bin_str, current_path);
+                let new_path = format!("{}{}{}", homebrew_bin_str, path_separator, current_path);
                 debug!("Adding Homebrew bin directory to PATH: {}", homebrew_bin_str);
                 cmd.env("PATH", new_path);
             }
