@@ -359,12 +359,12 @@ impl ProcessRegistry {
         info!("Attempting to kill process {} by PID {}", run_id, pid);
 
         let kill_result = if cfg!(target_os = "windows") {
-            std::process::Command::new("taskkill")
+            crate::claude_binary::create_command_with_env("taskkill")
                 .args(["/F", "/PID", &pid.to_string()])
                 .output()
         } else {
             // First try SIGTERM
-            let term_result = std::process::Command::new("kill")
+            let term_result = crate::claude_binary::create_command_with_env("kill")
                 .args(["-TERM", &pid.to_string()])
                 .output();
 
@@ -375,7 +375,7 @@ impl ProcessRegistry {
                     std::thread::sleep(std::time::Duration::from_secs(2));
 
                     // Check if still running
-                    let check_result = std::process::Command::new("kill")
+                    let check_result = crate::claude_binary::create_command_with_env("kill")
                         .args(["-0", &pid.to_string()])
                         .output();
 
@@ -386,7 +386,7 @@ impl ProcessRegistry {
                                 "Process {} still running after SIGTERM, sending SIGKILL",
                                 pid
                             );
-                            std::process::Command::new("kill")
+                            crate::claude_binary::create_command_with_env("kill")
                                 .args(["-KILL", &pid.to_string()])
                                 .output()
                         } else {
@@ -399,7 +399,7 @@ impl ProcessRegistry {
                 _ => {
                     // SIGTERM failed, try SIGKILL directly
                     warn!("SIGTERM failed for PID {}, trying SIGKILL", pid);
-                    std::process::Command::new("kill")
+                    crate::claude_binary::create_command_with_env("kill")
                         .args(["-KILL", &pid.to_string()])
                         .output()
                 }

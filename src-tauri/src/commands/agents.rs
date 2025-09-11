@@ -1244,7 +1244,7 @@ async fn spawn_agent_system(
                     "🔍 Process likely stuck waiting for input, attempting to kill PID: {}",
                     pid
                 );
-                let kill_result = std::process::Command::new("kill")
+                let kill_result = crate::claude_binary::create_command_with_env("kill")
                     .arg("-TERM")
                     .arg(pid.to_string())
                     .output();
@@ -1255,7 +1255,7 @@ async fn spawn_agent_system(
                     }
                     Ok(_) => {
                         warn!("🔍 Failed to kill process with TERM, trying KILL");
-                        let _ = std::process::Command::new("kill")
+                        let _ = crate::claude_binary::create_command_with_env("kill")
                             .arg("-KILL")
                             .arg(pid.to_string())
                             .output();
@@ -1497,7 +1497,7 @@ pub async fn cleanup_finished_processes(db: State<'_, AgentDb>) -> Result<Vec<i6
         // Check if the process is still running
         let is_running = if cfg!(target_os = "windows") {
             // On Windows, use tasklist to check if process exists
-            match std::process::Command::new("tasklist")
+            match crate::claude_binary::create_command_with_env("tasklist")
                 .args(["/FI", &format!("PID eq {}", pid)])
                 .args(["/FO", "CSV"])
                 .output()
@@ -1510,7 +1510,7 @@ pub async fn cleanup_finished_processes(db: State<'_, AgentDb>) -> Result<Vec<i6
             }
         } else {
             // On Unix-like systems, use kill -0 to check if process exists
-            match std::process::Command::new("kill")
+            match crate::claude_binary::create_command_with_env("kill")
                 .args(["-0", &pid.to_string()])
                 .output()
             {
@@ -1839,8 +1839,8 @@ fn create_command_with_env(program: &str) -> Command {
     // Convert std::process::Command to tokio::process::Command
     let _std_cmd = crate::claude_binary::create_command_with_env(program);
 
-    // Create a new tokio Command from the program path
-    let mut tokio_cmd = Command::new(program);
+    // Create a new tokio Command from the program path with hidden window
+    let mut tokio_cmd = crate::claude_binary::create_hidden_tokio_command(program);
 
     // Copy over all environment variables from the std::process::Command
     // This is a workaround since we can't directly convert between the two types

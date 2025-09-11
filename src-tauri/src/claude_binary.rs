@@ -8,6 +8,37 @@ use std::path::PathBuf;
 use std::process::Command;
 use tauri::Manager;
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+/// Create a Command with hidden window on Windows to avoid showing console popups
+fn create_hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    
+    cmd
+}
+
+/// Create a tokio Command with hidden window on Windows to avoid showing console popups
+pub fn create_hidden_tokio_command(program: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(program);
+    
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    
+    cmd
+}
+
 /// Type of Claude installation
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum InstallationType {
@@ -177,7 +208,7 @@ fn try_which_command() -> Option<ClaudeInstallation> {
 fn try_which_command_unix() -> Option<ClaudeInstallation> {
     debug!("Trying 'which claude' to find binary...");
 
-    match Command::new("which").arg("claude").output() {
+    match create_hidden_command("which").arg("claude").output() {
         Ok(output) if output.status.success() => {
             let output_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
@@ -227,11 +258,11 @@ fn try_where_command_windows() -> Option<ClaudeInstallation> {
     for claude_name in &claude_names {
         // Use where.exe explicitly to avoid PowerShell's Where-Object alias
         // Try multiple approaches to ensure compatibility across all Windows environments
-        let result = Command::new("where.exe").arg(claude_name).output()
-            .or_else(|_| Command::new("where").arg(claude_name).output())
+        let result = create_hidden_command("where.exe").arg(claude_name).output()
+            .or_else(|_| create_hidden_command("where").arg(claude_name).output())
             .or_else(|_| {
                 // Fallback: use cmd.exe /c where as last resort
-                Command::new("cmd.exe").args(["/c", "where", claude_name]).output()
+                create_hidden_command("cmd.exe").args(["/c", "where", claude_name]).output()
             });
             
         match result {
@@ -438,7 +469,7 @@ fn find_standard_installations() -> Vec<ClaudeInstallation> {
     }
 
     // Also check if claude is available in PATH (without full path)
-    if let Ok(output) = Command::new("claude").arg("--version").output() {
+    if let Ok(output) = create_hidden_command("claude").arg("--version").output() {
         if output.status.success() {
             debug!("claude is available in PATH");
             let version = extract_version_from_output(&output.stdout);
@@ -457,7 +488,7 @@ fn find_standard_installations() -> Vec<ClaudeInstallation> {
 
 /// Get Claude version by running --version command
 fn get_claude_version(path: &str) -> Result<Option<String>, String> {
-    match Command::new(path).arg("--version").output() {
+    match create_hidden_command(path).arg("--version").output() {
         Ok(output) => {
             if output.status.success() {
                 Ok(extract_version_from_output(&output.stdout))
@@ -575,7 +606,7 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
 /// Helper function to create a Command with proper environment variables
 /// This ensures commands like Claude can find Node.js and other dependencies
 pub fn create_command_with_env(program: &str) -> Command {
-    let mut cmd = Command::new(program);
+    let mut cmd = create_hidden_command(program);
     
     info!("Creating command for: {}", program);
 
