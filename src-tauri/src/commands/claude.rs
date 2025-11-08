@@ -225,13 +225,10 @@ fn extract_first_user_message(jsonl_path: &PathBuf) -> (Option<String>, Option<S
 /// Helper function to create a tokio Command with proper environment variables
 /// This ensures commands like Claude can find Node.js and other dependencies
 fn create_command_with_env(program: &str) -> Command {
-    // Convert std::process::Command to tokio::process::Command
-    let _std_cmd = crate::claude_binary::create_command_with_env(program);
-
-    // Create a new tokio Command from the program path with hidden window
+    // Create a new tokio Command from the program path with hidden window and environment
     let mut tokio_cmd = crate::claude_binary::create_hidden_tokio_command(program);
 
-    // Copy over all environment variables
+    // Copy over all essential environment variables from the current process
     for (key, value) in std::env::vars() {
         if key == "PATH"
             || key == "HOME"
@@ -245,6 +242,12 @@ fn create_command_with_env(program: &str) -> Command {
             || key == "NVM_BIN"
             || key == "HOMEBREW_PREFIX"
             || key == "HOMEBREW_CELLAR"
+            // Claude/Anthropic API variables
+            || key == "ANTHROPIC_API_KEY"
+            || key == "ANTHROPIC_AUTH_TOKEN"
+            || key == "ANTHROPIC_BASE_URL"
+            || key == "CLAUDE_API_KEY"
+            || key == "CLAUDE_CODE_VERBOSE"
         {
             log::debug!("Inheriting env var: {}={}", key, value);
             tokio_cmd.env(&key, &value);
@@ -595,7 +598,7 @@ pub async fn open_new_session(app: AppHandle, path: Option<String>) -> Result<St
 
     #[cfg(debug_assertions)]
     {
-        let mut cmd = crate::claude_binary::create_command_with_env(claude_path);
+        let mut cmd = crate::claude_binary::create_command_with_env(&claude_path);
 
         // If a path is provided, use it; otherwise use current directory
         if let Some(project_path) = path {
@@ -672,7 +675,7 @@ pub async fn check_claude_version(app: AppHandle) -> Result<ClaudeVersionStatus,
 
     #[cfg(debug_assertions)]
     {
-        let output = crate::claude_binary::create_command_with_env(claude_path)
+        let output = crate::claude_binary::create_command_with_env(&claude_path)
             .arg("--version")
             .output();
 

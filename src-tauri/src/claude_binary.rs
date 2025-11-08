@@ -6,10 +6,8 @@ use std::cmp::Ordering;
 /// Supports NVM installations, aliased paths, and version-based selection
 use std::path::PathBuf;
 use std::process::Command;
+use std::collections::HashMap;
 use tauri::Manager;
-
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -20,6 +18,8 @@ fn create_hidden_command(program: &str) -> Command {
     
     #[cfg(target_os = "windows")]
     {
+        #[allow(unused_imports)]
+        use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     
@@ -32,8 +32,18 @@ pub fn create_hidden_tokio_command(program: &str) -> tokio::process::Command {
     
     #[cfg(target_os = "windows")]
     {
+        #[allow(unused_imports)]
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    
+    // Load environment variables from Claude settings.json
+    let claude_env_vars = load_claude_env_vars();
+    
+    // Apply Claude configuration environment variables
+    for (key, value) in &claude_env_vars {
+        debug!("Setting Claude env var in tokio command: {}={}", key, value);
+        cmd.env(key, value);
     }
     
     cmd
@@ -603,12 +613,59 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
     Ordering::Equal
 }
 
+/// Load environment variables from Claude settings.json file
+fn load_claude_env_vars() -> HashMap<String, String> {
+    let mut env_vars = HashMap::new();
+    
+    // Try to find Claude settings file
+    if let Some(home) = get_user_home() {
+        let settings_path = PathBuf::from(&home).join(".claude").join("settings.json");
+        
+        if settings_path.exists() {
+            debug!("Loading Claude settings from: {:?}", settings_path);
+            
+            if let Ok(content) = std::fs::read_to_string(&settings_path) {
+                if let Ok(settings) = serde_json::from_str::<serde_json::Value>(&content) {
+                    // Extract env section
+                    if let Some(env_section) = settings.get("env") {
+                        if let Some(env_obj) = env_section.as_object() {
+                            for (key, value) in env_obj {
+                                if let Some(value_str) = value.as_str() {
+                                    debug!("Loaded Claude env var: {}={}", key, value_str);
+                                    env_vars.insert(key.clone(), value_str.to_string());
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    warn!("Failed to parse Claude settings.json");
+                }
+            } else {
+                warn!("Failed to read Claude settings.json");
+            }
+        } else {
+            debug!("Claude settings.json not found at: {:?}", settings_path);
+        }
+    }
+    
+    env_vars
+}
+
 /// Helper function to create a Command with proper environment variables
 /// This ensures commands like Claude can find Node.js and other dependencies
 pub fn create_command_with_env(program: &str) -> Command {
     let mut cmd = create_hidden_command(program);
     
     info!("Creating command for: {}", program);
+
+    // Load environment variables from Claude settings.json
+    let claude_env_vars = load_claude_env_vars();
+    
+    // Apply Claude configuration environment variables first
+    for (key, value) in &claude_env_vars {
+        debug!("Setting Claude env var: {}={}", key, value);
+        cmd.env(key, value);
+    }
 
     // Inherit essential environment variables from parent process
     for (key, value) in std::env::vars() {
@@ -634,6 +691,12 @@ pub fn create_command_with_env(program: &str) -> Command {
                 || key == "HTTPS_PROXY"
                 || key == "NO_PROXY"
                 || key == "ALL_PROXY"
+                // Claude/Anthropic API variables
+                || key == "ANTHROPIC_API_KEY"
+                || key == "ANTHROPIC_AUTH_TOKEN"
+                || key == "ANTHROPIC_BASE_URL"
+                || key == "CLAUDE_API_KEY"
+                || key == "CLAUDE_CODE_VERBOSE"
         } else {
             // Unix/Linux/macOS environment variables
             key == "PATH"
@@ -653,6 +716,12 @@ pub fn create_command_with_env(program: &str) -> Command {
                 || key == "HTTPS_PROXY"
                 || key == "NO_PROXY"
                 || key == "ALL_PROXY"
+                // Claude/Anthropic API variables
+                || key == "ANTHROPIC_API_KEY"
+                || key == "ANTHROPIC_AUTH_TOKEN"
+                || key == "ANTHROPIC_BASE_URL"
+                || key == "CLAUDE_API_KEY"
+                || key == "CLAUDE_CODE_VERBOSE"
         };
 
         if should_inherit {

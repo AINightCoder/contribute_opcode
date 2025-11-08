@@ -1836,14 +1836,10 @@ pub async fn list_claude_installations(
 /// Helper function to create a tokio Command with proper environment variables
 /// This ensures commands like Claude can find Node.js and other dependencies
 fn create_command_with_env(program: &str) -> Command {
-    // Convert std::process::Command to tokio::process::Command
-    let _std_cmd = crate::claude_binary::create_command_with_env(program);
-
-    // Create a new tokio Command from the program path with hidden window
+    // Create a new tokio Command from the program path with hidden window and environment
     let mut tokio_cmd = crate::claude_binary::create_hidden_tokio_command(program);
 
-    // Copy over all environment variables from the std::process::Command
-    // This is a workaround since we can't directly convert between the two types
+    // Copy over essential environment variables from the current process
     for (key, value) in std::env::vars() {
         if key == "PATH"
             || key == "HOME"
@@ -1857,6 +1853,12 @@ fn create_command_with_env(program: &str) -> Command {
             || key == "NVM_BIN"
             || key == "HOMEBREW_PREFIX"
             || key == "HOMEBREW_CELLAR"
+            // Claude/Anthropic API variables
+            || key == "ANTHROPIC_API_KEY"
+            || key == "ANTHROPIC_AUTH_TOKEN"
+            || key == "ANTHROPIC_BASE_URL"
+            || key == "CLAUDE_API_KEY"
+            || key == "CLAUDE_CODE_VERBOSE"
         {
             tokio_cmd.env(&key, &value);
         }
